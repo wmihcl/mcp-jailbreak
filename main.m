@@ -25,7 +25,7 @@
 #include <errno.h>
 #include <string.h>
 
-static const char *kMJVersion = "0.1.0";
+static const char *kMJVersion = "0.1.3";
 static const char *kMJPlist   = "/var/mobile/Library/Preferences/com.mcpjailbreak.plist";
 static int         gPort      = 8090;
 static NSString   *gBind      = @"127.0.0.1";   // localhost only by default
@@ -43,6 +43,14 @@ static void mj_write_all(int fd, const void *buf, size_t len) {
         }
         p += n; len -= (size_t)n;
     }
+}
+
+// Rootless jailbreaks keep sh in /var/jb/bin/sh, there is no /bin/sh.
+static const char *mj_shell_path(void) {
+    static const char *cands[] = {"/bin/sh", "/var/jb/bin/sh", "/var/jb/usr/bin/dash",
+                                  "/var/jb/usr/bin/bash", "/usr/bin/sh", NULL};
+    for (int i = 0; cands[i]; i++) if (access(cands[i], X_OK) == 0) return cands[i];
+    return "/bin/sh";
 }
 
 static NSString *mj_escape_sh(NSString *s) {
@@ -64,7 +72,8 @@ static NSString *mj_run_shell(NSString *cmd, int timeoutSec, int *exitCode) {
         dup2(pfd[1], STDOUT_FILENO);
         dup2(pfd[1], STDERR_FILENO);
         close(pfd[0]); close(pfd[1]);
-        execl("/bin/sh", "sh", "-c", cmd.UTF8String, (char *)NULL);
+        setenv("PATH", "/var/jb/usr/bin:/var/jb/bin:/var/jb/usr/sbin:/var/jb/sbin:/usr/bin:/bin:/usr/sbin:/sbin", 1);
+        execl(mj_shell_path(), "sh", "-c", cmd.UTF8String, (char *)NULL);
         _exit(127);
     }
     close(pfd[1]);
