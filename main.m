@@ -28,6 +28,7 @@
 static const char *kMJVersion = "0.1.0";
 static const char *kMJPlist   = "/var/mobile/Library/Preferences/com.mcpjailbreak.plist";
 static int         gPort      = 8090;
+static NSString   *gBind      = @"127.0.0.1";   // localhost only by default
 static NSString   *gToken     = nil;
 
 #pragma mark - helpers
@@ -416,6 +417,7 @@ static void *mj_conn_thread(void *arg) {
 static void mj_load_config(void) {
     NSDictionary *c = [NSDictionary dictionaryWithContentsOfFile:[NSString stringWithUTF8String:kMJPlist]];
     if (c[@"port"]) gPort = [c[@"port"] intValue];
+    if ([c[@"bind"] isKindOfClass:[NSString class]] && [c[@"bind"] length]) gBind = c[@"bind"];
     if ([c[@"token"] isKindOfClass:[NSString class]] && [c[@"token"] length]) gToken = c[@"token"];
 }
 
@@ -432,17 +434,21 @@ int main(int argc, char *argv[]) {
         int one = 1;
         setsockopt(sfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
 
+        for (int i = 1; i + 1 < argc; i++) {
+            if (strcmp(argv[i], "--bind") == 0) gBind = [NSString stringWithUTF8String:argv[i + 1]];
+        }
         struct sockaddr_in a; memset(&a, 0, sizeof(a));
         a.sin_family = AF_INET;
         a.sin_port = htons((uint16_t)gPort);
-        a.sin_addr.s_addr = htonl(INADDR_ANY);
+        a.sin_addr.s_addr = inet_addr(gBind.UTF8String);
+        if (a.sin_addr.s_addr == INADDR_NONE) a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         if (bind(sfd, (struct sockaddr *)&a, sizeof(a)) != 0) {
             fprintf(stderr, "bind(%d) failed: %s\n", gPort, strerror(errno));
             return 1;
         }
         listen(sfd, 16);
-        fprintf(stdout, "mcp-jailbreak %s listening on :%d (token %s)\n",
-                kMJVersion, gPort, gToken.length ? "on" : "off");
+        fprintf(stdout, "mcp-jailbreak %s listening on %s:%d (token %s)\n",
+                kMJVersion, gBind.UTF8String, gPort, gToken.length ? "on" : "off");
         fflush(stdout);
 
         for (;;) {

@@ -5,7 +5,7 @@ Jailbreak iOS 14 – 26 (rootless / roothide). Requires ElleKit or substrate-com
 MCP server (HTTP, JSON-RPC 2.0, Streamable HTTP) running **on the jailbroken iPhone as root**
 via a LaunchDaemon. Gives an AI agent SSH-equivalent access: shell, files, dpkg, app launch.
 
-- Endpoint: `POST http://<iphone-ip>:8090/mcp` · health: `GET /health`
+- Endpoint: `POST http://127.0.0.1:8090/mcp` · health: `GET /health` (binds **127.0.0.1 only** by default; set plist key `bind` to `0.0.0.0` for LAN)
 - Port / auth optional via `/var/mobile/Library/Preferences/com.mcpjailbreak.plist`
   (`port` int, `token` string → then send `Authorization: Bearer <token>`)
 - Filter: LaunchDaemon `com.mcpjailbreak.daemon` (no tweak injection needed)
