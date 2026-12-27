@@ -31,7 +31,7 @@
 #include <mach/mach_time.h>
 #include "iohid_private.h"
 
-static const char *kMJVersion = "0.2.2";
+static const char *kMJVersion = "0.2.3";
 static const char *kMJPlist   = "/var/mobile/Library/Preferences/com.mcpjailbreak.plist";
 static int         gPort      = 8090;
 #ifndef MJ_DEFAULT_BIND
@@ -180,7 +180,7 @@ static void mj_hid_init(void) {
     dispatch_once(&once, ^{
         g_hid = IOHIDEventSystemClientCreate(kCFAllocatorDefault);
         Class sc = NSClassFromString(@"UIScreen");
-        if (!sc) { dlopen("/System/Library/Frameworks/UIKit.framework/UIKit", RTLD_NOW); sc = NSClassFromString(@"UIScreen"); }
+        if (!sc) { dlopen("/System/Library/Frameworks/UIKit.framework/UIKit", RTLD_NOW | RTLD_GLOBAL); sc = NSClassFromString(@"UIScreen"); }
         if (sc) {
             @try {
                 id screen = ((id (*)(id, SEL))objc_msgSend)(sc, sel_registerName("mainScreen"));
@@ -251,7 +251,7 @@ static void mj_swipe(CGFloat x1, CGFloat y1, CGFloat x2, CGFloat y2, int steps) 
 static NSData *mj_take_screenshot(int *outW, int *outH) {
     typedef CGImageRef (*CreateScreenImageFn)(void);
     void *sym = dlsym(RTLD_DEFAULT, "UICreateScreenImage");
-    if (!sym) { dlopen("/System/Library/Frameworks/UIKit.framework/UIKit", RTLD_NOW); sym = dlsym(RTLD_DEFAULT, "UICreateScreenImage"); }
+    if (!sym) { void *uh = dlopen("/System/Library/Frameworks/UIKit.framework/UIKit", RTLD_NOW | RTLD_GLOBAL); sym = uh ? dlsym(uh, "UICreateScreenImage") : NULL; if (!sym) sym = dlsym(RTLD_DEFAULT, "UICreateScreenImage"); }
     if (!sym) return nil;
     CGImageRef img = ((CreateScreenImageFn)sym)();
     if (!img) return nil;

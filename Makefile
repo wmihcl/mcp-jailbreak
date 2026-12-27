@@ -24,5 +24,6 @@ mcpjailbreakd_CFLAGS += -DMJ_DEFAULT_BIND='"0.0.0.0"'
 export PACKAGE_BUILDNAME = MCPJailbreakLAN
 endif
 mcpjailbreakd_LDFLAGS = -Wl,-no_dead_strip_inits_and_terms
+mcpjailbreakd_ENTITLEMENTS = entitlements.plist
 
 include $(THEOS_MAKE_PATH)/tool.mk
