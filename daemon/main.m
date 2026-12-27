@@ -31,7 +31,7 @@
 #include <mach/mach_time.h>
 #include "iohid_private.h"
 
-static const char *kMJVersion = "0.4.0";
+static const char *kMJVersion = "0.4.1";
 static const char *kMJPlist   = "/var/mobile/Library/Preferences/com.mcpjailbreak.plist";
 static int         gPort      = 8090;
 #ifndef MJ_DEFAULT_BIND
@@ -477,6 +477,38 @@ static NSString *mj_script_run(NSString *name, NSDictionary *vars) {
     return [NSString stringWithFormat:@"script %@ done (%lu steps)\n%@", name, (unsigned long)steps.count, log];
 }
 
+
+#pragma mark - SpringBoard helper bridge (MCPSpringBoard tweak)
+
+static NSString *const kMJReq  = @"/var/tmp/mcp_ui.request";
+static NSString *const kMJShot = @"/var/tmp/mcp_shot.png";
+static NSString *const kMJTree = @"/var/tmp/mcp_screen.txt";
+static NSString *const kMJDone = @"/var/tmp/mcp_ui.done";
+
+/// Write request and wait up to ~2s for the SpringBoard helper to serve it.
+static BOOL mj_sb_request(NSString *mode) {
+    time_t t0 = time(NULL);
+    [mode writeToFile:kMJReq atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    for (int i = 0; i < 25; i++) {
+        usleep(80000);
+        struct stat st;
+        if (stat(kMJDone.fileSystemRepresentation, &st) == 0 && st.st_mtime >= t0) return YES;
+    }
+    return NO;
+}
+
+static NSData *mj_sb_shot(void) {
+    if (!mj_sb_request(@"shot")) return nil;
+    NSData *d = [NSData dataWithContentsOfFile:kMJShot];
+    return d.length ? d : nil;
+}
+
+static NSString *mj_sb_tree(void) {
+    if (!mj_sb_request(@"tree")) return nil;
+    NSString *t = [NSString stringWithContentsOfFile:kMJTree encoding:NSUTF8StringEncoding error:nil];
+    return t.length ? t : nil;
+}
+
 #pragma mark - accessibility: screen as text
 
 typedef const void *MJAxRef;
@@ -550,6 +582,8 @@ static void mj_ax_walk(MJAxRef el, int depth, NSMutableString *out, int *count) 
 }
 
 static NSString *mj_screen_text(void) {
+    NSString *sbText = mj_sb_tree();
+    if (sbText.length) return sbText;
     mj_ax_init();
     if (!g_axSystemWide) return @"accessibility API unavailable (AXUIElementCreateSystemWide not found)";
     MJAxRef sw = g_axSystemWide();
@@ -953,10 +987,14 @@ static void mj_handle_conn(int fd) {
                                  @"version": [NSString stringWithUTF8String:kMJVersion],
                                  @"screen": [NSString stringWithFormat:@"%.0fx%.0f", g_scrW, g_scrH] });
     } else if ([path isEqualToString:@"/screenshot"] && [method isEqualToString:@"GET"]) {
+        NSData *sbShot = mj_sb_shot();
+        if (sbShot.length) { mj_send_http(fd, 200, "image/png", sbShot); }
+        else {
         int w = 0, h = 0;
         NSData *png = mj_take_screenshot(&w, &h);
         if (png.length) mj_send_http(fd, 200, "image/png", png);
         else mj_send_json(fd, 500, @{ @"error": @"screenshot failed" });
+        }
     } else if ([path isEqualToString:@"/mcp"] && [method isEqualToString:@"POST"]) {
         id reqObj = mj_json(body);
         if (!reqObj) { mj_send_json(fd, 400, @{ @"error": @"invalid json" }); close(fd); return; }
