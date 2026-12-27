@@ -11,6 +11,8 @@
 //
 
 #import <Foundation/Foundation.h>
+#import <objc/message.h>
+#import <objc/runtime.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
