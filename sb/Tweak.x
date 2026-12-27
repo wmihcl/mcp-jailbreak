@@ -118,7 +118,7 @@ static void handle(NSString *mode) {
     [d writeToFile:[NSString stringWithUTF8String:kDone] atomically:YES];
 }
 
-%ctor {
+__attribute__((constructor)) static void mcpsb_init(void) {
     @autoreleasepool {
         dispatch_queue_t q = dispatch_queue_create("com.mcpjailbreak.sb", DISPATCH_QUEUE_SERIAL);
         dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, q);
@@ -139,3 +139,6 @@ static void handle(NSString *mode) {
         dispatch_resume(timer);
     }
 }
+
+// keep the constructor symbol alive for the linker
+void *mcpsb_keep(void) { return (void *)&mcpsb_init; }
