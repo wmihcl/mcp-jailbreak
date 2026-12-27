@@ -31,7 +31,7 @@
 #include <mach/mach_time.h>
 #include "iohid_private.h"
 
-static const char *kMJVersion = "0.3.1";
+static const char *kMJVersion = "0.3.2";
 static const char *kMJPlist   = "/var/mobile/Library/Preferences/com.mcpjailbreak.plist";
 static int         gPort      = 8090;
 #ifndef MJ_DEFAULT_BIND
@@ -286,7 +286,7 @@ static NSData *mj_take_screenshot(int *outW, int *outH) {
 }
 
 
-#define MSSLog(fmt, ...) fprintf(stderr, fmt "\n", ##__VA_ARGS__)
+#define MSSLog(fmt, ...) do { fprintf(stderr, "%s\n", [[NSString stringWithFormat:fmt, ##__VA_ARGS__] UTF8String]); } while (0)
 
 #pragma mark - accessibility: screen as text
 
