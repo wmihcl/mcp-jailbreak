@@ -120,6 +120,7 @@ static void handle(NSString *mode) {
 
 __attribute__((constructor)) static void mcpsb_init(void) {
     @autoreleasepool {
+        [@"1" writeToFile:@"/var/tmp/mcp_sb_beacon" atomically:YES encoding:NSUTF8StringEncoding error:nil];
         dispatch_queue_t q = dispatch_queue_create("com.mcpjailbreak.sb", DISPATCH_QUEUE_SERIAL);
         dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, q);
         dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC),
