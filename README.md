@@ -10,6 +10,13 @@ via a LaunchDaemon. Gives an AI agent SSH-equivalent access: shell, files, dpkg,
   (`port` int, `token` string → then send `Authorization: Bearer <token>`)
 - Filter: LaunchDaemon `com.mcpjailbreak.daemon` (no tweak injection needed)
 
+## LAN variant
+
+`com.mcpjailbreak.daemon.lan` (package name `..._lan` artifacts) is built with
+`-DMJ_DEFAULT_BIND="0.0.0.0"`: after install the server is reachable **by device IP**
+on port 8090 (`http://<iphone-ip>:8090/mcp`, `/health`). No auth — LAN only.
+Plain package binds 127.0.0.1 (set plist `bind` to `0.0.0.0` to opt in).
+
 ## Tools
 
 | tool | what |

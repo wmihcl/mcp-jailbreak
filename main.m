@@ -33,7 +33,10 @@
 static const char *kMJVersion = "0.2.0";
 static const char *kMJPlist   = "/var/mobile/Library/Preferences/com.mcpjailbreak.plist";
 static int         gPort      = 8090;
-static NSString   *gBind      = @"127.0.0.1";   // localhost only by default
+#ifndef MJ_DEFAULT_BIND
+#define MJ_DEFAULT_BIND "127.0.0.1"
+#endif
+static NSString   *gBind      = @MJ_DEFAULT_BIND;   // LAN build: -DMJ_DEFAULT_BIND="0.0.0.0"
 static NSString   *gToken     = nil;
 
 #pragma mark - helpers

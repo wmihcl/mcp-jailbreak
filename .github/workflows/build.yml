@@ -73,3 +73,85 @@ jobs:
           name: mcp-jailbreak_roothide_deb_linux
           path: packages/*.deb
           if-no-files-found: error
+
+  build-linux-rootless-lan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Make LAN variant (bind 0.0.0.0)
+        run: |
+          sed -i 's/^Package: .*/Package: com.mcpjailbreak.daemon.lan/' control
+          sed -i 's/^Name: .*/Name: MCP Jailbreak (LAN)/' control
+          sed -i 's/^Description: .*/Description: Root MCP server (HTTP JSON-RPC) for jailbroken iOS, LAN variant. After install the server is reachable by device IP on port 8090 (http:\/\/<iphone-ip>:8090\/mcp, health \/health). Shell, files, dpkg, app launch, tap, swipe. No auth - LAN only./' control
+          grep -q '^Conflicts:' control || echo 'Conflicts: com.mcpjailbreak.daemon' >> control
+          cat control
+      - name: Install Theos (Linux)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          curl -fsSL --retry 5 --retry-delay 2 https://raw.githubusercontent.com/theos/theos/master/bin/install-theos -o /tmp/install-theos.sh
+          bash /tmp/install-theos.sh
+          sudo apt-get install -y libtinfo6
+          curl -fsSL --retry 5 --retry-delay 2 https://github.com/L1ghtmann/llvm-project/releases/download/main-update_3-eabca92/iOSToolchain-x86_64.tar.xz -o /tmp/iostc.tar.xz
+          mkdir -p /tmp/newtc && tar -xJf /tmp/iostc.tar.xz -C /tmp/newtc
+          NEWLD=$(find /tmp/newtc -type f \( -name 'ld64.lld' -o -name 'ld' \) | head -1)
+          OLDTC=$(find "$HOME/theos/toolchain" -path '*linux/iphone/bin*' -name 'clang' | head -1 | xargs dirname)
+          cp -f "$NEWLD" "$OLDTC/ld" && chmod +x "$OLDTC/ld"
+          cp -f "$NEWLD" "$OLDTC/ld64.lld" && chmod +x "$OLDTC/ld64.lld"
+          cp -f "$NEWLD" "$OLDTC/ld.lld" && chmod +x "$OLDTC/ld.lld" || true
+          echo "LD_LIBRARY_PATH=/tmp/newtc/linux/iphone/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+      - name: Build (rootless LAN, linux theos)
+        run: |
+          export THEOS="$HOME/theos"
+          export PATH="$THEOS/bin:$PATH"
+          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless MJ_LAN=1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mcp-jailbreak-lan_rootless_deb_linux
+          path: packages/*.deb
+          if-no-files-found: error
+
+  build-linux-roothide-lan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Make LAN variant (bind 0.0.0.0)
+        run: |
+          sed -i 's/^Package: .*/Package: com.mcpjailbreak.daemon.lan/' control
+          sed -i 's/^Name: .*/Name: MCP Jailbreak (LAN)/' control
+          sed -i 's/^Description: .*/Description: Root MCP server (HTTP JSON-RPC) for jailbroken iOS, LAN variant. After install the server is reachable by device IP on port 8090 (http:\/\/<iphone-ip>:8090\/mcp, health \/health). Shell, files, dpkg, app launch, tap, swipe. No auth - LAN only./' control
+          grep -q '^Conflicts:' control || echo 'Conflicts: com.mcpjailbreak.daemon' >> control
+          cat control
+      - name: Install Theos (Linux) + roothide fork
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          curl -fsSL --retry 5 --retry-delay 2 https://raw.githubusercontent.com/theos/theos/master/bin/install-theos -o /tmp/install-theos.sh
+          bash /tmp/install-theos.sh
+          sudo apt-get install -y libtinfo6
+          curl -fsSL --retry 5 --retry-delay 2 https://github.com/L1ghtmann/llvm-project/releases/download/main-update_3-eabca92/iOSToolchain-x86_64.tar.xz -o /tmp/iostc.tar.xz
+          mkdir -p /tmp/newtc && tar -xJf /tmp/iostc.tar.xz -C /tmp/newtc
+          NEWLD=$(find /tmp/newtc -type f \( -name 'ld64.lld' -o -name 'ld' \) | head -1)
+          OLDTC=$(find "$HOME/theos/toolchain" -path '*linux/iphone/bin*' -name 'clang' | head -1 | xargs dirname)
+          cp -f "$NEWLD" "$OLDTC/ld" && chmod +x "$OLDTC/ld"
+          cp -f "$NEWLD" "$OLDTC/ld64.lld" && chmod +x "$OLDTC/ld64.lld"
+          cp -f "$NEWLD" "$OLDTC/ld.lld" && chmod +x "$OLDTC/ld.lld" || true
+          echo "LD_LIBRARY_PATH=/tmp/newtc/linux/iphone/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+          git clone --recursive --depth 1 https://github.com/roothide/theos.git "$HOME/roothide-theos"
+          rm -rf "$HOME/roothide-theos/toolchain" "$HOME/roothide-theos/sdks"
+          cp -a "$HOME/theos/toolchain" "$HOME/roothide-theos/toolchain"
+          cp -a "$HOME/theos/sdks" "$HOME/roothide-theos/sdks"
+          echo "THEOS=$HOME/roothide-theos" >> "$GITHUB_ENV"
+      - name: Build (roothide LAN, linux theos)
+        run: |
+          export THEOS="$HOME/roothide-theos"
+          export PATH="$THEOS/bin:$PATH"
+          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=roothide MJ_LAN=1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mcp-jailbreak-lan_roothide_deb_linux
+          path: packages/*.deb
+          if-no-files-found: error
