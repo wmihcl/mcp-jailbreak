@@ -31,7 +31,7 @@
 #include <mach/mach_time.h>
 #include "iohid_private.h"
 
-static const char *kMJVersion = "0.3.2";
+static const char *kMJVersion = "0.3.3";
 static const char *kMJPlist   = "/var/mobile/Library/Preferences/com.mcpjailbreak.plist";
 static int         gPort      = 8090;
 #ifndef MJ_DEFAULT_BIND
@@ -261,6 +261,29 @@ static NSData *mj_take_screenshot(int *outW, int *outH) {
             if (outW) *outW = (int)(img.size.width * img.scale);
             if (outH) *outH = (int)(img.size.height * img.scale);
             if (d.length) return d;
+        }
+    }
+    // 1b) CARenderServerCaptureDisplay (QuartzCore) — render server capture
+    {
+        typedef CGImageRef (*RenderCaptureFn)(uint32_t, CFStringRef, CFDictionaryRef);
+        void *qc = dlopen("/System/Library/Frameworks/QuartzCore.framework/QuartzCore", RTLD_LAZY);
+        RenderCaptureFn cap = qc ? (RenderCaptureFn)dlsym(qc, "CARenderServerCaptureDisplay") : NULL;
+        if (cap) {
+            const char *names[] = {"LCD", "Main", NULL};
+            for (int i = 0; names[i]; i++) {
+                CGImageRef cg = cap(0, CFStringCreateWithCString(kCFAllocatorDefault, names[i], kCFStringEncodingUTF8), NULL);
+                if (cg) {
+                    NSData *d = nil;
+                    @try {
+                        UIImage *im = [UIImage imageWithCGImage:cg];
+                        d = UIImagePNGRepresentation(im);
+                        if (outW) *outW = (int)CGImageGetWidth(cg);
+                        if (outH) *outH = (int)CGImageGetHeight(cg);
+                    } @catch (NSException *e) { d = nil; }
+                    CGImageRelease(cg);
+                    if (d.length) return d;
+                }
+            }
         }
     }
     // 2) UICreateScreenImage
