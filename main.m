@@ -31,7 +31,7 @@
 #include <mach/mach_time.h>
 #include "iohid_private.h"
 
-static const char *kMJVersion = "0.2.4";
+static const char *kMJVersion = "0.2.5";
 static const char *kMJPlist   = "/var/mobile/Library/Preferences/com.mcpjailbreak.plist";
 static int         gPort      = 8090;
 #ifndef MJ_DEFAULT_BIND
@@ -249,21 +249,40 @@ static void mj_swipe(CGFloat x1, CGFloat y1, CGFloat x2, CGFloat y2, int steps) 
 #pragma mark - screenshot
 
 static NSData *mj_take_screenshot(int *outW, int *outH) {
+    void *uh = dlopen("/System/Library/Frameworks/UIKit.framework/UIKit", RTLD_NOW | RTLD_GLOBAL);
+    // 1) _UICreateScreenUIImage (works in SpringBoard / daemons on iOS 15-18)
+    typedef UIImage *(*ScreenUIFn)(void);
+    ScreenUIFn fn1 = uh ? (ScreenUIFn)dlsym(uh, "_UICreateScreenUIImage") : NULL;
+    if (!fn1) fn1 = (ScreenUIFn)dlsym(RTLD_DEFAULT, "_UICreateScreenUIImage");
+    if (fn1) {
+        UIImage *img = fn1();
+        if (img) {
+            NSData *d = UIImagePNGRepresentation(img);
+            if (outW) *outW = (int)(img.size.width * img.scale);
+            if (outH) *outH = (int)(img.size.height * img.scale);
+            if (d.length) return d;
+        }
+    }
+    // 2) UICreateScreenImage
     typedef CGImageRef (*CreateScreenImageFn)(void);
-    void *sym = dlsym(RTLD_DEFAULT, "UICreateScreenImage");
-    if (!sym) { void *uh = dlopen("/System/Library/Frameworks/UIKit.framework/UIKit", RTLD_NOW | RTLD_GLOBAL); sym = uh ? dlsym(uh, "UICreateScreenImage") : NULL; if (!sym) sym = dlsym(RTLD_DEFAULT, "UICreateScreenImage"); }
-    if (!sym) return nil;
-    CGImageRef img = ((CreateScreenImageFn)sym)();
-    if (!img) return nil;
-    NSData *d = nil;
-    @try {
-        UIImage *im = [UIImage imageWithCGImage:img];
-        d = UIImagePNGRepresentation(im);
-        if (outW) *outW = (int)CGImageGetWidth(img);
-        if (outH) *outH = (int)CGImageGetHeight(img);
-    } @catch (NSException *e) { d = nil; }
-    CGImageRelease(img);
-    return d;
+    CreateScreenImageFn fn2 = uh ? (CreateScreenImageFn)dlsym(uh, "UICreateScreenImage") : NULL;
+    if (!fn2) fn2 = (CreateScreenImageFn)dlsym(RTLD_DEFAULT, "UICreateScreenImage");
+    if (fn2) {
+        CGImageRef img = fn2();
+        if (img) {
+            NSData *d = nil;
+            @try {
+                UIImage *im = [UIImage imageWithCGImage:img];
+                d = UIImagePNGRepresentation(im);
+                if (outW) *outW = (int)CGImageGetWidth(img);
+                if (outH) *outH = (int)CGImageGetHeight(img);
+            } @catch (NSException *e) { d = nil; }
+            CGImageRelease(img);
+            if (d.length) return d;
+        }
+    }
+    fprintf(stderr, "screenshot: no usable API (fn1=%p fn2=%p)\n", fn1, fn2);
+    return nil;
 }
 
 #pragma mark - tools
