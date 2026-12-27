@@ -23,7 +23,6 @@ if [ -n "$LC" ] && [ -n "$PLIST" ]; then
     "$LC" load -w "$PLIST" >/dev/null 2>&1
 fi
 killall -9 mcpjailbreakd 2>/dev/null
-[ -n "$D" ] && ( "$D" >/dev/null 2>&1 & ) 
 sleep 1
 echo "MCP Jailbreak: http://<iphone-ip>:8090/health"
 exit 0
