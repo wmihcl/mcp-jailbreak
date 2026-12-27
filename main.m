@@ -11,6 +11,7 @@
 //
 
 #import <Foundation/Foundation.h>
+#import <UIKit/UIKit.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
 #include <sys/socket.h>
@@ -30,7 +31,7 @@
 #include <mach/mach_time.h>
 #include "iohid_private.h"
 
-static const char *kMJVersion = "0.2.1";
+static const char *kMJVersion = "0.2.2";
 static const char *kMJPlist   = "/var/mobile/Library/Preferences/com.mcpjailbreak.plist";
 static int         gPort      = 8090;
 #ifndef MJ_DEFAULT_BIND
@@ -190,7 +191,7 @@ static void mj_hid_init(void) {
                 }
             } @catch (NSException *e) { }
         }
-        fprintf(stdout, "hid: client %p screen %.0fx%.0f\n", g_hid, g_scrW, g_scrH);
+        fprintf(stderr, "hid: client %p screen %.0fx%.0f\n", g_hid, g_scrW, g_scrH);
     });
 }
 
@@ -243,6 +244,27 @@ static void mj_swipe(CGFloat x1, CGFloat y1, CGFloat x2, CGFloat y2, int steps) 
     mj_touch_phase(x2, y2, 2, 1);
 }
 
+
+
+#pragma mark - screenshot
+
+static NSData *mj_take_screenshot(int *outW, int *outH) {
+    typedef CGImageRef (*CreateScreenImageFn)(void);
+    void *sym = dlsym(RTLD_DEFAULT, "UICreateScreenImage");
+    if (!sym) { dlopen("/System/Library/Frameworks/UIKit.framework/UIKit", RTLD_NOW); sym = dlsym(RTLD_DEFAULT, "UICreateScreenImage"); }
+    if (!sym) return nil;
+    CGImageRef img = ((CreateScreenImageFn)sym)();
+    if (!img) return nil;
+    NSData *d = nil;
+    @try {
+        UIImage *im = [UIImage imageWithCGImage:img];
+        d = UIImagePNGRepresentation(im);
+        if (outW) *outW = (int)CGImageGetWidth(img);
+        if (outH) *outH = (int)CGImageGetHeight(img);
+    } @catch (NSException *e) { d = nil; }
+    CGImageRelease(img);
+    return d;
+}
 
 #pragma mark - tools
 
@@ -511,7 +533,13 @@ static void mj_handle_conn(int fd) {
 
     if ([path isEqualToString:@"/health"] && [method isEqualToString:@"GET"]) {
         mj_send_json(fd, 200, @{ @"status": @"ok", @"server": @"mcp-jailbreak",
-                                 @"version": [NSString stringWithUTF8String:kMJVersion] });
+                                 @"version": [NSString stringWithUTF8String:kMJVersion],
+                                 @"screen": [NSString stringWithFormat:@"%.0fx%.0f", g_scrW, g_scrH] });
+    } else if ([path isEqualToString:@"/screenshot"] && [method isEqualToString:@"GET"]) {
+        int w = 0, h = 0;
+        NSData *png = mj_take_screenshot(&w, &h);
+        if (png.length) mj_send_http(fd, 200, "image/png", png);
+        else mj_send_json(fd, 500, @{ @"error": @"screenshot failed" });
     } else if ([path isEqualToString:@"/mcp"] && [method isEqualToString:@"POST"]) {
         id reqObj = mj_json(body);
         if (!reqObj) { mj_send_json(fd, 400, @{ @"error": @"invalid json" }); close(fd); return; }
