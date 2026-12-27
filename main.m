@@ -31,7 +31,7 @@
 #include <mach/mach_time.h>
 #include "iohid_private.h"
 
-static const char *kMJVersion = "0.2.6";
+static const char *kMJVersion = "0.3.0";
 static const char *kMJPlist   = "/var/mobile/Library/Preferences/com.mcpjailbreak.plist";
 static int         gPort      = 8090;
 #ifndef MJ_DEFAULT_BIND
@@ -285,6 +285,95 @@ static NSData *mj_take_screenshot(int *outW, int *outH) {
     return nil;
 }
 
+
+#pragma mark - accessibility: screen as text
+
+typedef const void *MJAxRef;
+typedef int32_t MJAxError;
+typedef MJAxRef (*MJCreateSystemWideFn)(void);
+typedef MJAxError (*MJCopyAttrFn)(MJAxRef, CFStringRef, CFTypeRef *);
+
+static MJCreateSystemWideFn g_axSystemWide = NULL;
+static MJCopyAttrFn g_axCopyAttr = NULL;
+static BOOL g_axTried = NO;
+
+static void mj_ax_init(void) {
+    if (g_axTried) return;
+    g_axTried = YES;
+    const char *paths[] = {
+        "/System/Library/PrivateFrameworks/AccessibilityUtilities.framework/AccessibilityUtilities",
+        "/System/Library/PrivateFrameworks/AXRuntime.framework/AXRuntime",
+        "/usr/lib/libAccessibility.dylib",
+        NULL
+    };
+    for (int i = 0; paths[i]; i++) {
+        void *h = dlopen(paths[i], RTLD_NOW | RTLD_GLOBAL);
+        if (!h) continue;
+        if (!g_axSystemWide) g_axSystemWide = (MJCreateSystemWideFn)dlsym(h, "AXUIElementCreateSystemWide");
+        if (!g_axCopyAttr) g_axCopyAttr = (MJCopyAttrFn)dlsym(h, "AXUIElementCopyAttributeValue");
+    }
+    if (!g_axSystemWide) g_axSystemWide = (MJCreateSystemWideFn)dlsym(RTLD_DEFAULT, "AXUIElementCreateSystemWide");
+    if (!g_axCopyAttr) g_axCopyAttr = (MJCopyAttrFn)dlsym(RTLD_DEFAULT, "AXUIElementCopyAttributeValue");
+    fprintf(stderr, "ax: systemWide=%p copyAttr=%p\n", g_axSystemWide, g_axCopyAttr);
+}
+
+static CFTypeRef mj_ax_attr(MJAxRef el, CFStringRef name) {
+    CFTypeRef v = NULL;
+    if (!el || !g_axCopyAttr) return NULL;
+    if (g_axCopyAttr(el, name, &v) != 0) return NULL;
+    return v;
+}
+
+static void mj_ax_walk(MJAxRef el, int depth, NSMutableString *out, int *count) {
+    if (!el || depth > 10 || *count > 400) return;
+    (*count)++;
+
+    NSString *role  = CFBridgingRelease(mj_ax_attr(el, CFSTR("AXRole")));
+    NSString *label = CFBridgingRelease(mj_ax_attr(el, CFSTR("AXLabel")));
+    CFTypeRef vv    = mj_ax_attr(el, CFSTR("AXValue"));
+    NSString *value = vv ? [[(__bridge id)vv description] copy] : nil;
+    if (vv) CFRelease(vv);
+
+    if (role.length || label.length || value.length) {
+        NSMutableString *line = [NSMutableString string];
+        for (int i = 0; i < depth; i++) [line appendString:@"  "];
+        if (role.length) [line appendFormat:@"%@", role];
+        if (label.length) [line appendFormat:@" label=\"%@\"", label];
+        if (value.length && value.length < 200) [line appendFormat:@" value=\"%@\"", value];
+        [out appendString:line];
+        [out appendString:@"\n"];
+    }
+
+    CFArrayRef kids = (CFArrayRef)mj_ax_attr(el, CFSTR("AXChildren"));
+    if (kids && CFGetTypeID(kids) == CFArrayGetTypeID()) {
+        CFIndex n = CFArrayGetCount(kids);
+        for (CFIndex i = 0; i < n && *count <= 400; i++) {
+            MJAxRef child = CFArrayGetValueAtIndex(kids, i);
+            mj_ax_walk(child, depth + 1, out, count);
+        }
+    }
+    if (kids) CFRelease(kids);
+}
+
+static NSString *mj_screen_text(void) {
+    mj_ax_init();
+    if (!g_axSystemWide) return @"accessibility API unavailable (AXUIElementCreateSystemWide not found)";
+    MJAxRef sw = g_axSystemWide();
+    if (!sw) return @"AXUIElementCreateSystemWide returned NULL";
+    MJAxRef app = (MJAxRef)mj_ax_attr(sw, CFSTR("AXFocusedApplication"));
+    if (!app) {
+        CFRelease(sw);
+        return @"AXFocusedApplication = NULL (locked screen or no accessibility access)";
+    }
+    NSMutableString *out = [NSMutableString string];
+    int count = 0;
+    mj_ax_walk(app, 0, out, &count);
+    CFRelease(app);
+    CFRelease(sw);
+    if (!out.length) return @"(empty UI tree)";
+    return out;
+}
+
 #pragma mark - tools
 
 static NSArray *mj_tools(void) {
@@ -345,6 +434,9 @@ static NSArray *mj_tools(void) {
                                              @"x2": @{@"type": @"number"}, @"y2": @{@"type": @"number"},
                                              @"steps": @{@"type": @"integer"} },
                             @"required": @[@"x1", @"y1", @"x2", @"y2"] } },
+      @{ @"name": @"screen_text",
+         @"description": @"Return the current screen as text: the accessibility UI tree (AXRole / AXLabel / AXValue, indented).",
+         @"inputSchema": @{ @"type": @"object", @"properties": @{} } },
       @{ @"name": @"respring",
          @"description": @"Respring SpringBoard (killall -9 SpringBoard).",
          @"inputSchema": @{ @"type": @"object", @"properties": @{} } },
@@ -430,6 +522,9 @@ static NSString *mj_call_tool(NSString *name, NSDictionary *args) {
         int steps = args[@"steps"] ? [args[@"steps"] intValue] : 20;
         mj_swipe(x1, y1, x2, y2, steps);
         return mj_text_result([NSString stringWithFormat:@"swiped %.0f,%.0f -> %.0f,%.0f", x1, y1, x2, y2], NO);
+    }
+    if ([name isEqualToString:@"screen_text"]) {
+        return mj_text_result(mj_screen_text(), NO);
     }
     if ([name isEqualToString:@"respring"]) {
         int ec = -1;
