@@ -1,0 +1,29 @@
+#!/bin/sh
+# Resolve the daemon path and launchctl for rootless / roothide.
+LC=""
+for c in /var/jb/usr/bin/launchctl /bin/launchctl /usr/bin/launchctl; do
+    [ -x "$c" ] && LC="$c" && break
+done
+D=""
+for c in /var/jb/usr/bin/mcpjailbreakd /usr/bin/mcpjailbreakd; do
+    [ -x "$c" ] && D="$c" && break
+done
+PLIST=""
+for p in /var/jb/Library/LaunchDaemons/com.mcpjailbreak.daemon.plist /Library/LaunchDaemons/com.mcpjailbreak.daemon.plist; do
+    [ -f "$p" ] && PLIST="$p" && break
+done
+
+if [ -n "$D" ] && [ -n "$PLIST" ]; then
+    sed -e "s#<string>/var/jb/usr/bin/mcpjailbreakd</string>#<string>${D}</string>#" "$PLIST" > "${PLIST}.tmp" 2>/dev/null && mv -f "${PLIST}.tmp" "$PLIST"
+    chmod 0644 "$PLIST" 2>/dev/null
+fi
+
+if [ -n "$LC" ] && [ -n "$PLIST" ]; then
+    "$LC" unload "$PLIST" >/dev/null 2>&1
+    "$LC" load -w "$PLIST" >/dev/null 2>&1
+fi
+killall -9 mcpjailbreakd 2>/dev/null
+[ -n "$D" ] && ( "$D" >/dev/null 2>&1 & ) 
+sleep 1
+echo "MCP Jailbreak: http://<iphone-ip>:8090/health"
+exit 0

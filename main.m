@@ -1,0 +1,460 @@
+//
+//  mcpjailbreakd — MCP server for jailbroken iOS with root (SSH-equivalent) access.
+//
+//  HTTP + JSON-RPC 2.0 (Streamable HTTP):  POST /mcp   GET /health
+//  Default port 8090 (override: --port N or plist key "port").
+//  Optional auth: plist key "token" -> header  Authorization: Bearer <token>
+//
+//  Runs as a LaunchDaemon (root). Tools:
+//    run_command, read_file, write_file, list_dir, install_deb, remove_package,
+//    launch_app, open_url, respring, device_info
+//
+
+#import <Foundation/Foundation.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/wait.h>
+#include <sys/stat.h>
+#include <sys/utsname.h>
+#include <pthread.h>
+#include <time.h>
+#include <errno.h>
+#include <string.h>
+
+static const char *kMJVersion = "0.1.0";
+static const char *kMJPlist   = "/var/mobile/Library/Preferences/com.mcpjailbreak.plist";
+static int         gPort      = 8090;
+static NSString   *gToken     = nil;
+
+#pragma mark - helpers
+
+static void mj_write_all(int fd, const void *buf, size_t len) {
+    const uint8_t *p = (const uint8_t *)buf;
+    while (len > 0) {
+        ssize_t n = write(fd, p, len);
+        if (n <= 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        p += n; len -= (size_t)n;
+    }
+}
+
+static NSString *mj_escape_sh(NSString *s) {
+    return [s stringByReplacingOccurrencesOfString:@"'" withString:@"'\\''"];
+}
+
+// Run /bin/sh -c, capture stdout+stderr, enforce a timeout. Returns combined output.
+static NSString *mj_run_shell(NSString *cmd, int timeoutSec, int *exitCode) {
+    if (exitCode) *exitCode = -1;
+    if (timeoutSec <= 0) timeoutSec = 10;
+    if (timeoutSec > 300) timeoutSec = 300;
+
+    int pfd[2];
+    if (pipe(pfd) != 0) return @"pipe() failed";
+
+    pid_t pid = fork();
+    if (pid < 0) { close(pfd[0]); close(pfd[1]); return @"fork() failed"; }
+    if (pid == 0) {
+        dup2(pfd[1], STDOUT_FILENO);
+        dup2(pfd[1], STDERR_FILENO);
+        close(pfd[0]); close(pfd[1]);
+        execl("/bin/sh", "sh", "-c", cmd.UTF8String, (char *)NULL);
+        _exit(127);
+    }
+    close(pfd[1]);
+    fcntl(pfd[0], F_SETFL, O_NONBLOCK);
+
+    NSMutableData *out = [NSMutableData data];
+    time_t deadline = time(NULL) + timeoutSec;
+    int status = 0;
+    BOOL exited = NO;
+    char buf[8192];
+
+    while (1) {
+        for (;;) {
+            ssize_t n = read(pfd[0], buf, sizeof(buf));
+            if (n > 0) {
+                if (out.length < 1024 * 1024) [out appendBytes:buf length:(NSUInteger)n];
+            } else break;
+        }
+        pid_t r = waitpid(pid, &status, WNOHANG);
+        if (r == pid) { exited = YES; break; }
+        if (time(NULL) >= deadline) break;
+        usleep(30000);
+    }
+    // final drain
+    for (;;) {
+        ssize_t n = read(pfd[0], buf, sizeof(buf));
+        if (n > 0) { if (out.length < 1024 * 1024) [out appendBytes:buf length:(NSUInteger)n]; } else break;
+    }
+    close(pfd[0]);
+
+    if (!exited) {
+        kill(pid, SIGKILL);
+        waitpid(pid, &status, 0);
+        [out appendData:[@"\n[timeout]" dataUsingEncoding:NSUTF8StringEncoding]];
+    } else if (exitCode) {
+        *exitCode = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    }
+    NSString *s = [[NSString alloc] initWithData:out encoding:NSUTF8StringEncoding];
+    return s ?: @"";
+}
+
+static id mj_json(NSData *d) {
+    if (!d.length) return nil;
+    return [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
+}
+
+static NSData *mj_json_data(id obj) {
+    if (!obj) return nil;
+    return [NSJSONSerialization dataWithJSONObject:obj options:0 error:nil];
+}
+
+static void mj_send_http(int fd, int code, const char *ctype, NSData *body) {
+    const char *status = "200 OK";
+    if (code == 400) status = "400 Bad Request";
+    else if (code == 401) status = "401 Unauthorized";
+    else if (code == 404) status = "404 Not Found";
+    else if (code == 405) status = "405 Method Not Allowed";
+    else if (code == 500) status = "500 Internal Server Error";
+    else if (code == 202) status = "202 Accepted";
+
+    char head[512];
+    int n = snprintf(head, sizeof(head),
+                     "HTTP/1.1 %s\r\nContent-Type: %s\r\nContent-Length: %lu\r\n"
+                     "Connection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n",
+                     status, ctype, (unsigned long)(body ? body.length : 0));
+    mj_write_all(fd, head, (size_t)n);
+    if (body.length) mj_write_all(fd, body.bytes, body.length);
+}
+
+static void mj_send_json(int fd, int code, id obj) {
+    NSData *d = mj_json_data(obj);
+    if (!d) d = [@"{}" dataUsingEncoding:NSUTF8StringEncoding];
+    mj_send_http(fd, code, "application/json", d);
+}
+
+static NSString *mj_text_result(NSString *text, BOOL isError) {
+    NSDictionary *r = @{ @"content": @[ @{ @"type": @"text", @"text": text ?: @"" } ],
+                         @"isError": @(isError) };
+    NSData *d = mj_json_data(r);
+    return [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
+}
+
+#pragma mark - tools
+
+static NSArray *mj_tools(void) {
+    return @[
+      @{ @"name": @"run_command",
+         @"description": @"Run a shell command as root on the device (like SSH). Returns stdout+stderr and exit code.",
+         @"inputSchema": @{ @"type": @"object",
+                            @"properties": @{ @"command": @{@"type": @"string"},
+                                             @"timeout": @{@"type": @"integer", @"description": @"seconds, default 10, max 300"} },
+                            @"required": @[@"command"] } },
+      @{ @"name": @"read_file",
+         @"description": @"Read a file from the device. Text -> utf8, binary -> base64.",
+         @"inputSchema": @{ @"type": @"object",
+                            @"properties": @{ @"path": @{@"type": @"string"},
+                                             @"encoding": @{@"type": @"string", @"enum": @[@"utf8", @"base64"]} },
+                            @"required": @[@"path"] } },
+      @{ @"name": @"write_file",
+         @"description": @"Write a file on the device (utf8 or base64 content). Creates parent dirs.",
+         @"inputSchema": @{ @"type": @"object",
+                            @"properties": @{ @"path": @{@"type": @"string"},
+                                             @"content": @{@"type": @"string"},
+                                             @"encoding": @{@"type": @"string", @"enum": @[@"utf8", @"base64"]} },
+                            @"required": @[@"path", @"content"] } },
+      @{ @"name": @"list_dir",
+         @"description": @"List a directory on the device.",
+         @"inputSchema": @{ @"type": @"object",
+                            @"properties": @{ @"path": @{@"type": @"string"} },
+                            @"required": @[@"path"] } },
+      @{ @"name": @"install_deb",
+         @"description": @"Install a .deb package with dpkg -i.",
+         @"inputSchema": @{ @"type": @"object",
+                            @"properties": @{ @"path": @{@"type": @"string"} },
+                            @"required": @[@"path"] } },
+      @{ @"name": @"remove_package",
+         @"description": @"Remove an installed package: dpkg -r <package-id>.",
+         @"inputSchema": @{ @"type": @"object",
+                            @"properties": @{ @"id": @{@"type": @"string"} },
+                            @"required": @[@"id"] } },
+      @{ @"name": @"launch_app",
+         @"description": @"Launch an app by bundle id (uiopen).",
+         @"inputSchema": @{ @"type": @"object",
+                            @"properties": @{ @"bundle_id": @{@"type": @"string"} },
+                            @"required": @[@"bundle_id"] } },
+      @{ @"name": @"open_url",
+         @"description": @"Open a URL / URL scheme on the device (uiopen).",
+         @"inputSchema": @{ @"type": @"object",
+                            @"properties": @{ @"url": @{@"type": @"string"} },
+                            @"required": @[@"url"] } },
+      @{ @"name": @"respring",
+         @"description": @"Respring SpringBoard (killall -9 SpringBoard).",
+         @"inputSchema": @{ @"type": @"object", @"properties": @{} } },
+      @{ @"name": @"device_info",
+         @"description": @"Device info: model, iOS version, hostname, uptime, jailbreak prefix.",
+         @"inputSchema": @{ @"type": @"object", @"properties": @{} } },
+    ];
+}
+
+static NSString *mj_call_tool(NSString *name, NSDictionary *args) {
+    if ([name isEqualToString:@"run_command"]) {
+        NSString *cmd = args[@"command"];
+        if (![cmd isKindOfClass:[NSString class]] || !cmd.length) return mj_text_result(@"missing command", YES);
+        int timeout = [args[@"timeout"] intValue];
+        int ec = -1;
+        NSString *out = mj_run_shell(cmd, timeout, &ec);
+        return mj_text_result([NSString stringWithFormat:@"%@\n[exit %d]", out, ec], NO);
+    }
+    if ([name isEqualToString:@"read_file"]) {
+        NSString *path = args[@"path"];
+        NSData *d = [NSData dataWithContentsOfFile:path];
+        if (!d) return mj_text_result([NSString stringWithFormat:@"cannot read %@", path], YES);
+        NSString *enc = args[@"encoding"];
+        NSString *s = [enc isEqualToString:@"base64"] ? nil : [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
+        if (s) return mj_text_result(s, NO);
+        return mj_text_result([d base64EncodedStringWithOptions:0], NO);
+    }
+    if ([name isEqualToString:@"write_file"]) {
+        NSString *path = args[@"path"]; NSString *content = args[@"content"];
+        NSData *d = [[args[@"encoding"] description] isEqualToString:@"base64"]
+            ? [[NSData alloc] initWithBase64EncodedString:content options:0]
+            : [content dataUsingEncoding:NSUTF8StringEncoding];
+        if (!d) return mj_text_result(@"bad content", YES);
+        [[NSFileManager defaultManager] createDirectoryAtPath:[path stringByDeletingLastPathComponent]
+                                  withIntermediateDirectories:YES attributes:nil error:nil];
+        NSError *e = nil;
+        if (![d writeToFile:path options:NSDataWritingAtomic error:&e])
+            return mj_text_result([NSString stringWithFormat:@"write failed: %@", e], YES);
+        return mj_text_result([NSString stringWithFormat:@"wrote %lu bytes to %@", (unsigned long)d.length, path], NO);
+    }
+    if ([name isEqualToString:@"list_dir"]) {
+        NSError *e = nil;
+        NSArray *items = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:(args[@"path"] ?: @"/") error:&e];
+        if (!items) return mj_text_result([NSString stringWithFormat:@"%@", e], YES);
+        return mj_text_result([[items componentsJoinedByString:@"\n"] stringByAppendingString:@"\n"], NO);
+    }
+    if ([name isEqualToString:@"install_deb"]) {
+        NSString *path = args[@"path"];
+        if (![path isKindOfClass:[NSString class]] || !path.length) return mj_text_result(@"missing path", YES);
+        int ec = -1;
+        NSString *out = mj_run_shell([NSString stringWithFormat:@"dpkg -i '%@'", mj_escape_sh(path)], 180, &ec);
+        return mj_text_result([NSString stringWithFormat:@"%@\n[exit %d]", out, ec], ec != 0);
+    }
+    if ([name isEqualToString:@"remove_package"]) {
+        NSString *pid_ = args[@"id"];
+        if (![pid_ isKindOfClass:[NSString class]] || !pid_.length) return mj_text_result(@"missing id", YES);
+        int ec = -1;
+        NSString *out = mj_run_shell([NSString stringWithFormat:@"dpkg -r '%@'", mj_escape_sh(pid_)], 120, &ec);
+        return mj_text_result([NSString stringWithFormat:@"%@\n[exit %d]", out, ec], ec != 0);
+    }
+    if ([name isEqualToString:@"launch_app"] || [name isEqualToString:@"open_url"]) {
+        NSString *target = [name isEqualToString:@"launch_app"] ? args[@"bundle_id"] : args[@"url"];
+        if (![target isKindOfClass:[NSString class]] || !target.length) return mj_text_result(@"missing target", YES);
+        int ec = -1;
+        NSString *out = mj_run_shell([NSString stringWithFormat:@"uiopen '%@'", mj_escape_sh(target)], 15, &ec);
+        return mj_text_result([NSString stringWithFormat:@"%@\n[exit %d]", out, ec], ec != 0);
+    }
+    if ([name isEqualToString:@"respring"]) {
+        int ec = -1;
+        mj_run_shell(@"killall -9 SpringBoard", 5, &ec);
+        return mj_text_result(@"respring sent", NO);
+    }
+    if ([name isEqualToString:@"device_info"]) {
+        struct utsname u; uname(&u);
+        NSString *jb = @"none";
+        if ([[NSFileManager defaultManager] fileExistsAtPath:@"/var/jb/usr/bin/dpkg"]) jb = @"/var/jb";
+        else if ([[NSFileManager defaultManager] fileExistsAtPath:@"/usr/bin/dpkg"]) jb = @"/";
+        NSString *s = [NSString stringWithFormat:@"model: %s\nkernel: %s\nos: %@\nhostname: %@\nuptime: %.0fs\njb prefix: %@\n",
+                       u.machine, u.release, [[NSProcessInfo processInfo] operatingSystemVersionString],
+                       [[NSProcessInfo processInfo] hostName],
+                       [[NSProcessInfo processInfo] systemUptime], jb];
+        return mj_text_result(s, NO);
+    }
+    return mj_text_result([NSString stringWithFormat:@"unknown tool: %@", name], YES);
+}
+
+#pragma mark - JSON-RPC
+
+static id mj_handle_rpc(NSDictionary *req) {
+    id ident = req[@"id"];
+    NSString *method = req[@"method"];
+    NSDictionary *params = [req[@"params"] isKindOfClass:[NSDictionary class]] ? req[@"params"] : @{};
+
+    if ([method isEqualToString:@"notifications/initialized"] ||
+        [method isEqualToString:@"notifications/cancelled"]) {
+        return nil;   // notification: no response body
+    }
+
+    if ([method isEqualToString:@"initialize"]) {
+        NSString *pv = params[@"protocolVersion"] ?: @"2025-03-26";
+        return @{ @"jsonrpc": @"2.0", @"id": ident ?: [NSNull null],
+                  @"result": @{ @"protocolVersion": pv,
+                                @"capabilities": @{ @"tools": @{} },
+                                @"serverInfo": @{ @"name": @"mcp-jailbreak",
+                                                  @"version": [NSString stringWithUTF8String:kMJVersion] } } };
+    }
+    if ([method isEqualToString:@"ping"]) {
+        return @{ @"jsonrpc": @"2.0", @"id": ident ?: [NSNull null], @"result": @{} };
+    }
+    if ([method isEqualToString:@"tools/list"]) {
+        return @{ @"jsonrpc": @"2.0", @"id": ident ?: [NSNull null], @"result": @{ @"tools": mj_tools() } };
+    }
+    if ([method isEqualToString:@"tools/call"]) {
+        NSString *name = params[@"name"];
+        NSDictionary *args = [params[@"arguments"] isKindOfClass:[NSDictionary class]] ? params[@"arguments"] : @{};
+        NSString *jsonText = mj_call_tool(name, args);
+        NSData *d = [jsonText dataUsingEncoding:NSUTF8StringEncoding];
+        id result = mj_json(d) ?: @{ @"content": @[ @{ @"type": @"text", @"text": jsonText ?: @"" } ] };
+        return @{ @"jsonrpc": @"2.0", @"id": ident ?: [NSNull null], @"result": result };
+    }
+    if (ident == nil) return nil;
+    return @{ @"jsonrpc": @"2.0", @"id": ident,
+              @"error": @{ @"code": @(-32601), @"message": [NSString stringWithFormat:@"Method not found: %@", method ?: @"?"] } };
+}
+
+#pragma mark - HTTP
+
+static NSDictionary *mj_parse_headers(NSString *head) {
+    NSMutableDictionary *h = [NSMutableDictionary dictionary];
+    NSArray *lines = [head componentsSeparatedByString:@"\r\n"];
+    for (NSUInteger i = 1; i < lines.count; i++) {
+        NSString *l = lines[i];
+        NSRange r = [l rangeOfString:@":"];
+        if (r.location == NSNotFound) continue;
+        NSString *k = [[l substringToIndex:r.location] lowercaseString];
+        NSString *v = [[l substringFromIndex:r.location + 1] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+        h[k] = v;
+    }
+    return h;
+}
+
+static void mj_handle_conn(int fd) {
+    NSMutableData *buf = [NSMutableData data];
+    char tmp[4096];
+    NSData *sep = [@"\r\n\r\n" dataUsingEncoding:NSUTF8StringEncoding];
+    NSRange hdr = NSMakeRange(NSNotFound, 0);
+    time_t deadline = time(NULL) + 10;
+
+    while (time(NULL) < deadline) {
+        ssize_t n = read(fd, tmp, sizeof(tmp));
+        if (n <= 0) break;
+        [buf appendBytes:tmp length:(NSUInteger)n];
+        hdr = [buf rangeOfData:sep options:0 range:NSMakeRange(0, buf.length)];
+        if (hdr.location != NSNotFound) break;
+        if (buf.length > 1024 * 1024) break;
+    }
+    if (hdr.location == NSNotFound) { close(fd); return; }
+
+    NSString *head = [[NSString alloc] initWithData:[buf subdataWithRange:NSMakeRange(0, hdr.location)] encoding:NSUTF8StringEncoding];
+    NSArray *hl = [head componentsSeparatedByString:@"\r\n"];
+    NSArray *parts = [hl.firstObject componentsSeparatedByString:@" "];
+    NSString *method = parts.count > 0 ? parts[0] : @"";
+    NSString *path = parts.count > 1 ? parts[1] : @"/";
+    NSDictionary *headers = mj_parse_headers(head);
+
+    NSUInteger bodyStart = hdr.location + hdr.length;
+    NSInteger contentLength = [headers[@"content-length"] integerValue];
+    NSMutableData *body = [NSMutableData dataWithData:[buf subdataWithRange:NSMakeRange(bodyStart, buf.length - bodyStart)]];
+    while ((NSInteger)body.length < contentLength) {
+        ssize_t n = read(fd, tmp, sizeof(tmp));
+        if (n <= 0) break;
+        [body appendBytes:tmp length:(NSUInteger)n];
+    }
+    if (contentLength > 0 && (NSInteger)body.length > contentLength)
+        body.length = (NSUInteger)contentLength;
+
+    // optional auth
+    if (gToken.length) {
+        NSString *auth = headers[@"authorization"];
+        if (![auth isEqualToString:[NSString stringWithFormat:@"Bearer %@", gToken]]) {
+            mj_send_json(fd, 401, @{ @"error": @"unauthorized" });
+            close(fd);
+            return;
+        }
+    }
+
+    if ([path isEqualToString:@"/health"] && [method isEqualToString:@"GET"]) {
+        mj_send_json(fd, 200, @{ @"status": @"ok", @"server": @"mcp-jailbreak",
+                                 @"version": [NSString stringWithUTF8String:kMJVersion] });
+    } else if ([path isEqualToString:@"/mcp"] && [method isEqualToString:@"POST"]) {
+        id reqObj = mj_json(body);
+        if (!reqObj) { mj_send_json(fd, 400, @{ @"error": @"invalid json" }); close(fd); return; }
+
+        if ([reqObj isKindOfClass:[NSArray class]]) {
+            NSMutableArray *resp = [NSMutableArray array];
+            for (id one in (NSArray *)reqObj) {
+                if (![one isKindOfClass:[NSDictionary class]]) continue;
+                id r = mj_handle_rpc(one);
+                if (r) [resp addObject:r];
+            }
+            if (resp.count) mj_send_json(fd, 200, resp); else mj_send_http(fd, 202, "application/json", nil);
+        } else {
+            id r = mj_handle_rpc(reqObj);
+            if (r) mj_send_json(fd, 200, r); else mj_send_http(fd, 202, "application/json", nil);
+        }
+    } else if ([path isEqualToString:@"/mcp"]) {
+        mj_send_json(fd, 405, @{ @"error": @"use POST /mcp" });
+    } else {
+        mj_send_json(fd, 404, @{ @"error": @"not found" });
+    }
+    close(fd);
+}
+
+static void *mj_conn_thread(void *arg) {
+    int fd = (int)(intptr_t)arg;
+    @autoreleasepool { mj_handle_conn(fd); }
+    return NULL;
+}
+
+static void mj_load_config(void) {
+    NSDictionary *c = [NSDictionary dictionaryWithContentsOfFile:[NSString stringWithUTF8String:kMJPlist]];
+    if (c[@"port"]) gPort = [c[@"port"] intValue];
+    if ([c[@"token"] isKindOfClass:[NSString class]] && [c[@"token"] length]) gToken = c[@"token"];
+}
+
+int main(int argc, char *argv[]) {
+    @autoreleasepool {
+        signal(SIGPIPE, SIG_IGN);
+        mj_load_config();
+        for (int i = 1; i + 1 < argc; i++) {
+            if (strcmp(argv[i], "--port") == 0) gPort = atoi(argv[i + 1]);
+        }
+
+        int sfd = socket(AF_INET, SOCK_STREAM, 0);
+        if (sfd < 0) { fprintf(stderr, "socket failed\n"); return 1; }
+        int one = 1;
+        setsockopt(sfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+
+        struct sockaddr_in a; memset(&a, 0, sizeof(a));
+        a.sin_family = AF_INET;
+        a.sin_port = htons((uint16_t)gPort);
+        a.sin_addr.s_addr = htonl(INADDR_ANY);
+        if (bind(sfd, (struct sockaddr *)&a, sizeof(a)) != 0) {
+            fprintf(stderr, "bind(%d) failed: %s\n", gPort, strerror(errno));
+            return 1;
+        }
+        listen(sfd, 16);
+        fprintf(stdout, "mcp-jailbreak %s listening on :%d (token %s)\n",
+                kMJVersion, gPort, gToken.length ? "on" : "off");
+        fflush(stdout);
+
+        for (;;) {
+            struct sockaddr_in cl; socklen_t cll = sizeof(cl);
+            int cfd = accept(sfd, (struct sockaddr *)&cl, &cll);
+            if (cfd < 0) { if (errno == EINTR) continue; usleep(10000); continue; }
+            pthread_t t;
+            pthread_attr_t at; pthread_attr_init(&at);
+            pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+            if (pthread_create(&t, &at, mj_conn_thread, (void *)(intptr_t)cfd) != 0) close(cfd);
+            pthread_attr_destroy(&at);
+        }
+    }
+    return 0;
+}

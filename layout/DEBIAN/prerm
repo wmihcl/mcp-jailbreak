@@ -1,0 +1,9 @@
+#!/bin/sh
+for c in /var/jb/usr/bin/launchctl /bin/launchctl /usr/bin/launchctl; do
+    [ -x "$c" ] && LC="$c" && break
+done
+for p in /var/jb/Library/LaunchDaemons/com.mcpjailbreak.daemon.plist /Library/LaunchDaemons/com.mcpjailbreak.daemon.plist; do
+    [ -f "$p" ] && [ -n "$LC" ] && "$LC" unload "$p" >/dev/null 2>&1
+done
+killall -9 mcpjailbreakd 2>/dev/null
+exit 0
