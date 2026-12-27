@@ -31,7 +31,7 @@
 #include <mach/mach_time.h>
 #include "iohid_private.h"
 
-static const char *kMJVersion = "0.3.3";
+static const char *kMJVersion = "0.4.0";
 static const char *kMJPlist   = "/var/mobile/Library/Preferences/com.mcpjailbreak.plist";
 static int         gPort      = 8090;
 #ifndef MJ_DEFAULT_BIND
@@ -311,6 +311,172 @@ static NSData *mj_take_screenshot(int *outW, int *outH) {
 
 #define MSSLog(fmt, ...) do { fprintf(stderr, "%s\n", [[NSString stringWithFormat:fmt, ##__VA_ARGS__] UTF8String]); } while (0)
 
+
+#pragma mark - text input (HID keyboard)
+
+static void mj_keyboard_event(uint32_t usage, BOOL down) {
+    if (!g_hid) { mj_hid_init(); }
+    if (!g_hid) return;
+    IOHIDEventRef ev = IOHIDEventCreateKeyboardEvent(kCFAllocatorDefault, mach_absolute_time(),
+                                                     0x07 /*keyboard page*/, usage, down, 0);
+    if (!ev) return;
+    IOHIDEventSetSenderID(ev, 0x8000000817319372ULL);
+    IOHIDEventSystemClientDispatchEvent(g_hid, ev);
+    CFRelease(ev);
+}
+
+static BOOL mj_kbd_usage(unichar c, uint32_t *usage, BOOL *shift) {
+    *shift = NO;
+    if (c >= 'a' && c <= 'z') { *usage = 0x04 + (c - 'a'); return YES; }
+    if (c >= 'A' && c <= 'Z') { *usage = 0x04 + (c - 'A'); *shift = YES; return YES; }
+    if (c >= '1' && c <= '9') { *usage = 0x1E + (c - '1'); return YES; }
+    switch (c) {
+        case '0': *usage = 0x27; return YES;
+        case ' ': *usage = 0x2C; return YES;
+        case '\n': *usage = 0x28; return YES;
+        case '\t': *usage = 0x2B; return YES;
+        case '-': *usage = 0x2D; return YES;
+        case '_': *usage = 0x2D; *shift = YES; return YES;
+        case '=': *usage = 0x2E; return YES;
+        case '+': *usage = 0x2E; *shift = YES; return YES;
+        case '[': *usage = 0x2F; return YES;
+        case '{': *usage = 0x2F; *shift = YES; return YES;
+        case ']': *usage = 0x30; return YES;
+        case '}': *usage = 0x30; *shift = YES; return YES;
+        case '\\': *usage = 0x31; return YES;
+        case '|': *usage = 0x31; *shift = YES; return YES;
+        case ';': *usage = 0x33; return YES;
+        case ':': *usage = 0x33; *shift = YES; return YES;
+        case '\'': *usage = 0x34; return YES;
+        case '"': *usage = 0x34; *shift = YES; return YES;
+        case '`': *usage = 0x35; return YES;
+        case '~': *usage = 0x35; *shift = YES; return YES;
+        case ',': *usage = 0x36; return YES;
+        case '<': *usage = 0x36; *shift = YES; return YES;
+        case '.': *usage = 0x37; return YES;
+        case '>': *usage = 0x37; *shift = YES; return YES;
+        case '/': *usage = 0x38; return YES;
+        case '?': *usage = 0x38; *shift = YES; return YES;
+        case '!': *usage = 0x1E; *shift = YES; return YES;
+        case '@': *usage = 0x1F; *shift = YES; return YES;
+        case '#': *usage = 0x20; *shift = YES; return YES;
+        case '$': *usage = 0x21; *shift = YES; return YES;
+        case '%': *usage = 0x22; *shift = YES; return YES;
+        case '^': *usage = 0x23; *shift = YES; return YES;
+        case '&': *usage = 0x24; *shift = YES; return YES;
+        case '*': *usage = 0x25; *shift = YES; return YES;
+        case '(': *usage = 0x26; *shift = YES; return YES;
+        case ')': *usage = 0x27; *shift = YES; return YES;
+    }
+    return NO;
+}
+
+static int mj_type_text(NSString *text) {
+    mj_hid_init();
+    int typed = 0;
+    NSUInteger len = text.length;
+    unichar *buf = malloc(sizeof(unichar) * (len ? len : 1));
+    [text getCharacters:buf range:NSMakeRange(0, len)];
+    for (NSUInteger i = 0; i < len; i++) {
+        uint32_t usage = 0; BOOL shift = NO;
+        if (!mj_kbd_usage(buf[i], &usage, &shift)) continue;
+        if (shift) { mj_keyboard_event(0xE1, true); usleep(4000); }
+        mj_keyboard_event(usage, true); usleep(8000);
+        mj_keyboard_event(usage, false); usleep(8000);
+        if (shift) { mj_keyboard_event(0xE1, false); usleep(4000); }
+        typed++;
+        usleep(6000);
+    }
+    free(buf);
+    return typed;
+}
+
+#pragma mark - scripts
+
+static NSString *mj_scripts_dir(void) {
+    return @"/var/mobile/Library/MCPJailbreak/scripts";
+}
+static NSString *mj_recording_path(void) { return @"/var/mobile/Library/MCPJailbreak/recording.json"; }
+
+static void mj_record_step(NSDictionary *step) {
+    NSString *rec = mj_recording_path();
+    NSData *d = [NSData dataWithContentsOfFile:rec];
+    if (!d) return;   // not recording
+    NSMutableDictionary *r = [[NSJSONSerialization JSONObjectWithData:d options:0 error:nil] mutableCopy];
+    if (![r isKindOfClass:[NSMutableDictionary class]]) return;
+    NSMutableArray *steps = [r[@"steps"] mutableCopy] ?: [NSMutableArray array];
+    NSMutableDictionary *st = [step mutableCopy];
+    NSNumber *last = r[@"last_ts"];
+    double now = CFAbsoluteTimeGetCurrent();
+    if ([last isKindOfClass:[NSNumber class]]) {
+        int dms = (int)((now - last.doubleValue) * 1000.0);
+        if (dms > 40) st[@"delay"] = @(MIN(dms, 5000));
+    }
+    r[@"last_ts"] = @(now);
+    [steps addObject:st];
+    r[@"steps"] = steps;
+    NSData *out = [NSJSONSerialization dataWithJSONObject:r options:0 error:nil];
+    if (out) [out writeToFile:rec atomically:YES];
+}
+
+static NSString *mj_subst(NSString *s, NSDictionary *vars) {
+    if (!vars.count || !s.length) return s;
+    NSMutableString *m = [s mutableCopy];
+    for (NSString *k in vars) {
+        NSString *tok = [NSString stringWithFormat:@"{{%@}}", k];
+        id v = vars[k];
+        if ([v isKindOfClass:[NSString class]]) [m replaceOccurrencesOfString:tok withString:v options:0 range:NSMakeRange(0, m.length)];
+    }
+    return m;
+}
+
+static NSString *mj_script_path(NSString *name) {
+    NSString *safe = [[name lastPathComponent] stringByReplacingOccurrencesOfString:@"/" withString:@"_"];
+    if (![safe hasSuffix:@".json"]) safe = [safe stringByAppendingString:@".json"];
+    return [mj_scripts_dir() stringByAppendingPathComponent:safe];
+}
+
+static NSString *mj_script_run(NSString *name, NSDictionary *vars) {
+    NSData *d = [NSData dataWithContentsOfFile:mj_script_path(name) ?: @""];
+    if (!d) return [NSString stringWithFormat:@"script not found: %@", name];
+    id obj = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
+    NSArray *steps = [obj isKindOfClass:[NSArray class]] ? obj : obj[@"steps"];
+    if (![steps isKindOfClass:[NSArray class]]) return @"bad script format (expected steps array)";
+    NSMutableString *log = [NSMutableString string];
+    for (NSUInteger i = 0; i < steps.count; i++) {
+        NSDictionary *st = [steps objectAtIndex:i];
+        if (![st isKindOfClass:[NSDictionary class]]) continue;
+        int delay = [st[@"delay"] intValue];
+        if (delay > 0) usleep((useconds_t)delay * 1000);
+        NSString *t = st[@"type"] ?: @"";
+        if ([t isEqualToString:@"sleep"]) {
+            usleep((useconds_t)([st[@"ms"] intValue]) * 1000);
+        } else if ([t isEqualToString:@"tap"]) {
+            mj_tap([st[@"x"] doubleValue], [st[@"y"] doubleValue]);
+        } else if ([t isEqualToString:@"swipe"]) {
+            mj_swipe([st[@"x1"] doubleValue], [st[@"y1"] doubleValue],
+                     [st[@"x2"] doubleValue], [st[@"y2"] doubleValue], [st[@"steps"] intValue] ?: 20);
+        } else if ([t isEqualToString:@"text"]) {
+            NSString *txt = mj_subst(st[@"text"] ?: @"", vars);
+            mj_type_text(txt);
+        } else if ([t isEqualToString:@"launch"]) {
+            NSString *bid = mj_subst(st[@"bundle_id"] ?: @"", vars);
+            int ec = 0; mj_run_shell([NSString stringWithFormat:@"uiopen --bundleid '%@'", mj_escape_sh(bid)], 15, &ec);
+        } else if ([t isEqualToString:@"open_url"]) {
+            NSString *u = mj_subst(st[@"url"] ?: @"", vars);
+            int ec = 0; mj_run_shell([NSString stringWithFormat:@"uiopen --url '%@'", mj_escape_sh(u)], 15, &ec);
+        } else if ([t isEqualToString:@"run_command"]) {
+            NSString *cmd = mj_subst(st[@"command"] ?: @"", vars);
+            int ec = 0; NSString *o = mj_run_shell(cmd, [st[@"timeout"] intValue] ?: 15, &ec);
+            [log appendFormat:@"[%lu] cmd exit=%d: %@\n", (unsigned long)i, ec, [o stringByTrimmingCharactersInSet:[NSCharacterSet newlineCharacterSet]].length > 200 ? [o substringToIndex:MIN((NSUInteger)200, o.length)] : o];
+        } else {
+            [log appendFormat:@"[%lu] unknown step type: %@\n", (unsigned long)i, t];
+        }
+        usleep(40000);
+    }
+    return [NSString stringWithFormat:@"script %@ done (%lu steps)\n%@", name, (unsigned long)steps.count, log];
+}
+
 #pragma mark - accessibility: screen as text
 
 typedef const void *MJAxRef;
@@ -476,6 +642,30 @@ static NSArray *mj_tools(void) {
                                              @"x2": @{@"type": @"number"}, @"y2": @{@"type": @"number"},
                                              @"steps": @{@"type": @"integer"} },
                             @"required": @[@"x1", @"y1", @"x2", @"y2"] } },
+      @{ @"name": @"type_text",
+         @"description": @"Type ASCII text via HID keyboard events into the focused field.",
+         @"inputSchema": @{ @"type": @"object", @"properties": @{ @"text": @{@"type": @"string"} }, @"required": @[@"text"] } },
+      @{ @"name": @"script_record_start",
+         @"description": @"Start recording a script: following tap/swipe/type_text/launch/open_url calls are appended to the script.",
+         @"inputSchema": @{ @"type": @"object", @"properties": @{ @"name": @{@"type": @"string"} }, @"required": @[@"name"] } },
+      @{ @"name": @"script_record_stop",
+         @"description": @"Stop recording and save the script as /var/mobile/Library/MCPJailbreak/scripts/<name>.json",
+         @"inputSchema": @{ @"type": @"object", @"properties": @{} } },
+      @{ @"name": @"script_list",
+         @"description": @"List saved MCP scripts.",
+         @"inputSchema": @{ @"type": @"object", @"properties": @{} } },
+      @{ @"name": @"script_get",
+         @"description": @"Return a saved script JSON by name.",
+         @"inputSchema": @{ @"type": @"object", @"properties": @{ @"name": @{@"type": @"string"} }, @"required": @[@"name"] } },
+      @{ @"name": @"script_delete",
+         @"description": @"Delete a saved script by name.",
+         @"inputSchema": @{ @"type": @"object", @"properties": @{ @"name": @{@"type": @"string"} }, @"required": @[@"name"] } },
+      @{ @"name": @"script_save",
+         @"description": @"Save a script from a steps array (JSON). Step types: tap{ x,y }, swipe{x1,y1,x2,y2}, text{text}, sleep{ms}, launch{bundle_id}, open_url{url}, run_command{command}, each may have delay(ms). {{var}} placeholders are substituted from vars in script_run.",
+         @"inputSchema": @{ @"type": @"object", @"properties": @{ @"name": @{@"type": @"string"}, @"steps": @{@"type": @"array"} }, @"required": @[@"name", @"steps"] } },
+      @{ @"name": @"script_run",
+         @"description": @"Replay a saved script by name. Optional vars dict substitutes {{var}} in text/url/command fields.",
+         @"inputSchema": @{ @"type": @"object", @"properties": @{ @"name": @{@"type": @"string"}, @"vars": @{@"type": @"object"} }, @"required": @[@"name"] } },
       @{ @"name": @"screen_text",
          @"description": @"Return the current screen as text: the accessibility UI tree (AXRole / AXLabel / AXValue, indented).",
          @"inputSchema": @{ @"type": @"object", @"properties": @{} } },
@@ -544,6 +734,7 @@ static NSString *mj_call_tool(NSString *name, NSDictionary *args) {
         if (![target isKindOfClass:[NSString class]] || !target.length) return mj_text_result(@"missing bundle_id", YES);
         int ec = -1;
         NSString *out = mj_run_shell([NSString stringWithFormat:@"uiopen --bundleid '%@'", mj_escape_sh(target)], 15, &ec);
+        mj_record_step(@{ @"type": @"launch", @"bundle_id": target });
         return mj_text_result([NSString stringWithFormat:@"%@\n[exit %d]", out, ec], ec != 0);
     }
     if ([name isEqualToString:@"open_url"]) {
@@ -551,18 +742,88 @@ static NSString *mj_call_tool(NSString *name, NSDictionary *args) {
         if (![target isKindOfClass:[NSString class]] || !target.length) return mj_text_result(@"missing url", YES);
         int ec = -1;
         NSString *out = mj_run_shell([NSString stringWithFormat:@"uiopen --url '%@'", mj_escape_sh(target)], 15, &ec);
+        mj_record_step(@{ @"type": @"open_url", @"url": target });
         return mj_text_result([NSString stringWithFormat:@"%@\n[exit %d]", out, ec], ec != 0);
     }
     if ([name isEqualToString:@"tap"]) {
         CGFloat x = [args[@"x"] doubleValue], y = [args[@"y"] doubleValue];
         mj_tap(x, y);
+        mj_record_step(@{ @"type": @"tap", @"x": @(x), @"y": @(y) });
         return mj_text_result([NSString stringWithFormat:@"tapped %.0f,%.0f", x, y], NO);
+    }
+    if ([name isEqualToString:@"type_text"]) {
+        NSString *txt = args[@"text"];
+        if (![txt isKindOfClass:[NSString class]]) return mj_text_result(@"missing text", YES);
+        int n = mj_type_text(txt);
+        mj_record_step(@{ @"type": @"text", @"text": txt });
+        return mj_text_result([NSString stringWithFormat:@"typed %d chars", n], NO);
+    }
+    if ([name isEqualToString:@"script_list"]) {
+        NSError *e = nil;
+        NSArray *files = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:mj_scripts_dir() error:&e];
+        if (!files) return mj_text_result(@"[]", NO);
+        NSMutableArray *names = [NSMutableArray array];
+        for (NSString *f in files) if ([f hasSuffix:@".json"]) [names addObject:[f stringByDeletingPathExtension]];
+        return mj_text_result([[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:names options:0 error:nil] encoding:NSUTF8StringEncoding], NO);
+    }
+    if ([name isEqualToString:@"script_get"]) {
+        NSString *nm = args[@"name"];
+        if (![nm isKindOfClass:[NSString class]]) return mj_text_result(@"missing name", YES);
+        NSData *d = [NSData dataWithContentsOfFile:mj_script_path(nm) ?: @""];
+        if (!d) return mj_text_result(@"not found", YES);
+        return mj_text_result([[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] ?: @"", NO);
+    }
+    if ([name isEqualToString:@"script_delete"]) {
+        NSString *nm = args[@"name"];
+        if (![nm isKindOfClass:[NSString class]]) return mj_text_result(@"missing name", YES);
+        NSError *e = nil;
+        BOOL ok = [[NSFileManager defaultManager] removeItemAtPath:mj_script_path(nm) error:&e];
+        return mj_text_result(ok ? @"deleted" : [e description], !ok);
+    }
+    if ([name isEqualToString:@"script_save"]) {
+        NSString *nm = args[@"name"];
+        id steps = args[@"steps"];
+        if (![nm isKindOfClass:[NSString class]] || ![steps isKindOfClass:[NSArray class]])
+            return mj_text_result(@"need name + steps array", YES);
+        [[NSFileManager defaultManager] createDirectoryAtPath:mj_scripts_dir() withIntermediateDirectories:YES attributes:nil error:nil];
+        NSData *d = [NSJSONSerialization dataWithJSONObject:steps options:0 error:nil];
+        if (!d) return mj_text_result(@"bad steps", YES);
+        BOOL ok = [d writeToFile:mj_script_path(nm) atomically:YES];
+        return mj_text_result(ok ? [NSString stringWithFormat:@"saved %@", mj_script_path(nm)] : @"write failed", !ok);
+    }
+    if ([name isEqualToString:@"script_record_start"]) {
+        NSString *nm = args[@"name"];
+        if (![nm isKindOfClass:[NSString class]] || !nm.length) return mj_text_result(@"missing name", YES);
+        [[NSFileManager defaultManager] createDirectoryAtPath:[mj_recording_path() stringByDeletingLastPathComponent] withIntermediateDirectories:YES attributes:nil error:nil];
+        NSDictionary *r = @{ @"name": nm, @"started": @([[NSDate date] timeIntervalSince1970]), @"steps": @[] };
+        NSData *d = [NSJSONSerialization dataWithJSONObject:r options:0 error:nil];
+        [d writeToFile:mj_recording_path() atomically:YES];
+        return mj_text_result([NSString stringWithFormat:@"recording %@ ...", nm], NO);
+    }
+    if ([name isEqualToString:@"script_record_stop"]) {
+        NSData *d = [NSData dataWithContentsOfFile:mj_recording_path() ?: @""];
+        if (!d) return mj_text_result(@"not recording", YES);
+        NSDictionary *r = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
+        NSString *nm = r[@"name"] ?: @"script";
+        NSArray *steps = r[@"steps"] ?: @[];
+        [[NSFileManager defaultManager] createDirectoryAtPath:mj_scripts_dir() withIntermediateDirectories:YES attributes:nil error:nil];
+        NSData *out = [NSJSONSerialization dataWithJSONObject:steps options:0 error:nil];
+        BOOL ok = [out writeToFile:mj_script_path(nm) atomically:YES];
+        [[NSFileManager defaultManager] removeItemAtPath:mj_recording_path() error:nil];
+        return mj_text_result(ok ? [NSString stringWithFormat:@"saved %@ (%lu steps)", mj_script_path(nm), (unsigned long)steps.count] : @"write failed", !ok);
+    }
+    if ([name isEqualToString:@"script_run"]) {
+        NSString *nm = args[@"name"];
+        NSDictionary *vars = [args[@"vars"] isKindOfClass:[NSDictionary class]] ? args[@"vars"] : @{};
+        if (![nm isKindOfClass:[NSString class]]) return mj_text_result(@"missing name", YES);
+        return mj_text_result(mj_script_run(nm, vars), NO);
     }
     if ([name isEqualToString:@"swipe"]) {
         CGFloat x1 = [args[@"x1"] doubleValue], y1 = [args[@"y1"] doubleValue];
         CGFloat x2 = [args[@"x2"] doubleValue], y2 = [args[@"y2"] doubleValue];
         int steps = args[@"steps"] ? [args[@"steps"] intValue] : 20;
         mj_swipe(x1, y1, x2, y2, steps);
+        mj_record_step(@{ @"type": @"swipe", @"x1": @(x1), @"y1": @(y1), @"x2": @(x2), @"y2": @(y2), @"steps": @(steps) });
         return mj_text_result([NSString stringWithFormat:@"swiped %.0f,%.0f -> %.0f,%.0f", x1, y1, x2, y2], NO);
     }
     if ([name isEqualToString:@"screen_text"]) {
