@@ -26,6 +26,7 @@
 #include <time.h>
 #include <errno.h>
 #include <string.h>
+#include <dlfcn.h>
 #include <mach/mach_time.h>
 #include "iohid_private.h"
 
