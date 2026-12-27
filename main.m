@@ -30,7 +30,7 @@
 #include <mach/mach_time.h>
 #include "iohid_private.h"
 
-static const char *kMJVersion = "0.2.0";
+static const char *kMJVersion = "0.2.1";
 static const char *kMJPlist   = "/var/mobile/Library/Preferences/com.mcpjailbreak.plist";
 static int         gPort      = 8090;
 #ifndef MJ_DEFAULT_BIND
@@ -364,11 +364,18 @@ static NSString *mj_call_tool(NSString *name, NSDictionary *args) {
         NSString *out = mj_run_shell([NSString stringWithFormat:@"dpkg -r '%@'", mj_escape_sh(pid_)], 120, &ec);
         return mj_text_result([NSString stringWithFormat:@"%@\n[exit %d]", out, ec], ec != 0);
     }
-    if ([name isEqualToString:@"launch_app"] || [name isEqualToString:@"open_url"]) {
-        NSString *target = [name isEqualToString:@"launch_app"] ? args[@"bundle_id"] : args[@"url"];
-        if (![target isKindOfClass:[NSString class]] || !target.length) return mj_text_result(@"missing target", YES);
+    if ([name isEqualToString:@"launch_app"]) {
+        NSString *target = args[@"bundle_id"];
+        if (![target isKindOfClass:[NSString class]] || !target.length) return mj_text_result(@"missing bundle_id", YES);
         int ec = -1;
-        NSString *out = mj_run_shell([NSString stringWithFormat:@"uiopen '%@'", mj_escape_sh(target)], 15, &ec);
+        NSString *out = mj_run_shell([NSString stringWithFormat:@"uiopen --bundleid '%@'", mj_escape_sh(target)], 15, &ec);
+        return mj_text_result([NSString stringWithFormat:@"%@\n[exit %d]", out, ec], ec != 0);
+    }
+    if ([name isEqualToString:@"open_url"]) {
+        NSString *target = args[@"url"];
+        if (![target isKindOfClass:[NSString class]] || !target.length) return mj_text_result(@"missing url", YES);
+        int ec = -1;
+        NSString *out = mj_run_shell([NSString stringWithFormat:@"uiopen --url '%@'", mj_escape_sh(target)], 15, &ec);
         return mj_text_result([NSString stringWithFormat:@"%@\n[exit %d]", out, ec], ec != 0);
     }
     if ([name isEqualToString:@"tap"]) {
