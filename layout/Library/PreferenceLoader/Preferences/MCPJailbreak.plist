@@ -1,0 +1,9 @@
+{
+	entry = {
+		cell = PSLinkCell;
+		detail = MCPScriptsRootListController;
+		bundle = MCPJailbreakPrefs;
+		label = MCP Scripts;
+		isController = 1;
+	};
+}

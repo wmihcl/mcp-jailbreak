@@ -17,5 +17,6 @@ include $(THEOS)/makefiles/common.mk
 
 SUBPROJECTS += daemon
 SUBPROJECTS += sb
+SUBPROJECTS += prefs
 
 include $(THEOS_MAKE_PATH)/aggregate.mk
