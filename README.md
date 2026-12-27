@@ -1,5 +1,7 @@
 # mcp-jailbreak
 
+Jailbreak iOS 14 – 26 (rootless / roothide). Requires ElleKit or substrate-compatible jailbreak + dpkg.
+
 MCP server (HTTP, JSON-RPC 2.0, Streamable HTTP) running **on the jailbroken iPhone as root**
 via a LaunchDaemon. Gives an AI agent SSH-equivalent access: shell, files, dpkg, app launch.
 
