@@ -17,7 +17,7 @@ include $(THEOS)/makefiles/common.mk
 
 TOOL_NAME = mcpjailbreakd
 mcpjailbreakd_FILES = main.m
-mcpjailbreakd_FRAMEWORKS = Foundation
+mcpjailbreakd_FRAMEWORKS = Foundation UIKit CoreGraphics IOKit
 mcpjailbreakd_CFLAGS = -fobjc-arc -Wno-deprecated-declarations
 mcpjailbreakd_LDFLAGS = -Wl,-no_dead_strip_inits_and_terms
 

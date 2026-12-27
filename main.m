@@ -24,8 +24,10 @@
 #include <time.h>
 #include <errno.h>
 #include <string.h>
+#include <mach/mach_time.h>
+#include "iohid_private.h"
 
-static const char *kMJVersion = "0.1.3";
+static const char *kMJVersion = "0.2.0";
 static const char *kMJPlist   = "/var/mobile/Library/Preferences/com.mcpjailbreak.plist";
 static int         gPort      = 8090;
 static NSString   *gBind      = @"127.0.0.1";   // localhost only by default
@@ -156,6 +158,86 @@ static NSString *mj_text_result(NSString *text, BOOL isError) {
     return [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
 }
 
+
+#pragma mark - HID touch (tap / swipe)
+
+static IOHIDEventSystemClientRef g_hid = NULL;
+static CGFloat g_scrW = 414.0, g_scrH = 896.0;
+
+@protocol MJHIDScreenSpace <NSObject>
+@property (nonatomic, readonly) CGRect bounds;
+@end
+
+static void mj_hid_init(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        g_hid = IOHIDEventSystemClientCreate(kCFAllocatorDefault);
+        Class sc = NSClassFromString(@"UIScreen");
+        if (!sc) { dlopen("/System/Library/Frameworks/UIKit.framework/UIKit", RTLD_NOW); sc = NSClassFromString(@"UIScreen"); }
+        if (sc) {
+            @try {
+                id screen = ((id (*)(id, SEL))objc_msgSend)(sc, sel_registerName("mainScreen"));
+                if ([screen respondsToSelector:sel_registerName("fixedCoordinateSpace")]) {
+                    id<MJHIDScreenSpace> cs = ((id (*)(id, SEL))objc_msgSend)(screen, sel_registerName("fixedCoordinateSpace"));
+                    CGRect r = cs.bounds;
+                    if (r.size.width > 10 && r.size.height > 10) { g_scrW = r.size.width; g_scrH = r.size.height; }
+                }
+            } @catch (NSException *e) { }
+        }
+        fprintf(stdout, "hid: client %p screen %.0fx%.0f\n", g_hid, g_scrW, g_scrH);
+    });
+}
+
+static void mj_touch_phase(CGFloat x, CGFloat y, int phase, int index) {
+    if (!g_hid) return;
+    double nx = x / g_scrW, ny = y / g_scrH;
+    uint32_t mask = 0; Boolean range = YES, touch = YES;
+    if (phase == 0) { mask = kIOHIDDigitizerEventRange | kIOHIDDigitizerEventTouch; }
+    else if (phase == 1) { mask = kIOHIDDigitizerEventPosition; }
+    else { mask = kIOHIDDigitizerEventTouch; range = NO; touch = NO; }
+
+    IOHIDEventRef parent = IOHIDEventCreateDigitizerEvent(kCFAllocatorDefault, mach_absolute_time(),
+        kIOHIDDigitizerTransducerTypeHand, 99, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    if (!parent) return;
+    IOHIDEventSetIntegerValue(parent, 0xB0019, 1);
+    IOHIDEventSetIntegerValue(parent, 0x4, 1);
+
+    IOHIDEventRef child = IOHIDEventCreateDigitizerFingerEvent(kCFAllocatorDefault, mach_absolute_time(),
+        (uint32_t)index, 3, mask, nx, ny, 0, 0, 0, range, touch, 0);
+    if (child) {
+        IOHIDEventSetFloatValue(child, 0xB0014, 0.04f);
+        IOHIDEventSetFloatValue(child, 0xB0015, 0.04f);
+        IOHIDEventAppendEvent(parent, child, 0);
+        CFRelease(child);
+    }
+    IOHIDEventSetIntegerValue(parent, 0xB0007, 0x23);
+    IOHIDEventSetIntegerValue(parent, 0xB0008, 0x1);
+    IOHIDEventSetIntegerValue(parent, 0xB0009, 0x1);
+    IOHIDEventSetSenderID(parent, 0x8000000817319372ULL);
+    IOHIDEventSystemClientDispatchEvent(g_hid, parent);
+    CFRelease(parent);
+}
+
+static void mj_tap(CGFloat x, CGFloat y) {
+    mj_hid_init();
+    mj_touch_phase(x, y, 0, 1); usleep(20000);
+    mj_touch_phase(x, y, 1, 1); usleep(20000);
+    mj_touch_phase(x, y, 2, 1);
+}
+
+static void mj_swipe(CGFloat x1, CGFloat y1, CGFloat x2, CGFloat y2, int steps) {
+    mj_hid_init();
+    if (steps < 2) steps = 2;
+    mj_touch_phase(x1, y1, 0, 1);
+    for (int i = 1; i <= steps; i++) {
+        double t = (double)i / steps;
+        mj_touch_phase(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, 1, 1);
+        usleep(12000);
+    }
+    mj_touch_phase(x2, y2, 2, 1);
+}
+
+
 #pragma mark - tools
 
 static NSArray *mj_tools(void) {
@@ -204,6 +286,18 @@ static NSArray *mj_tools(void) {
          @"inputSchema": @{ @"type": @"object",
                             @"properties": @{ @"url": @{@"type": @"string"} },
                             @"required": @[@"url"] } },
+      @{ @"name": @"tap",
+         @"description": @"Tap the screen at point (x, y) in points (e.g. 195,410).",
+         @"inputSchema": @{ @"type": @"object",
+                            @"properties": @{ @"x": @{@"type": @"number"}, @"y": @{@"type": @"number"} },
+                            @"required": @[@"x", @"y"] } },
+      @{ @"name": @"swipe",
+         @"description": @"Swipe from (x1,y1) to (x2,y2) in points.",
+         @"inputSchema": @{ @"type": @"object",
+                            @"properties": @{ @"x1": @{@"type": @"number"}, @"y1": @{@"type": @"number"},
+                                             @"x2": @{@"type": @"number"}, @"y2": @{@"type": @"number"},
+                                             @"steps": @{@"type": @"integer"} },
+                            @"required": @[@"x1", @"y1", @"x2", @"y2"] } },
       @{ @"name": @"respring",
          @"description": @"Respring SpringBoard (killall -9 SpringBoard).",
          @"inputSchema": @{ @"type": @"object", @"properties": @{} } },
@@ -270,6 +364,18 @@ static NSString *mj_call_tool(NSString *name, NSDictionary *args) {
         int ec = -1;
         NSString *out = mj_run_shell([NSString stringWithFormat:@"uiopen '%@'", mj_escape_sh(target)], 15, &ec);
         return mj_text_result([NSString stringWithFormat:@"%@\n[exit %d]", out, ec], ec != 0);
+    }
+    if ([name isEqualToString:@"tap"]) {
+        CGFloat x = [args[@"x"] doubleValue], y = [args[@"y"] doubleValue];
+        mj_tap(x, y);
+        return mj_text_result([NSString stringWithFormat:@"tapped %.0f,%.0f", x, y], NO);
+    }
+    if ([name isEqualToString:@"swipe"]) {
+        CGFloat x1 = [args[@"x1"] doubleValue], y1 = [args[@"y1"] doubleValue];
+        CGFloat x2 = [args[@"x2"] doubleValue], y2 = [args[@"y2"] doubleValue];
+        int steps = args[@"steps"] ? [args[@"steps"] intValue] : 20;
+        mj_swipe(x1, y1, x2, y2, steps);
+        return mj_text_result([NSString stringWithFormat:@"swiped %.0f,%.0f -> %.0f,%.0f", x1, y1, x2, y2], NO);
     }
     if ([name isEqualToString:@"respring"]) {
         int ec = -1;
