@@ -1,3 +1,5 @@
+include $(THEOS)/makefiles/common.mk
+
 TWEAK_NAME = MCPSpringBoard
 MCPSpringBoard_FILES = Tweak.x
 MCPSpringBoard_FRAMEWORKS = Foundation UIKit CoreGraphics

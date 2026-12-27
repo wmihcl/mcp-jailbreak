@@ -1,3 +1,5 @@
+include $(THEOS)/makefiles/common.mk
+
 BUNDLE_NAME = MCPJailbreakPrefs
 MCPJailbreakPrefs_INSTALL_PATH = /Library/PreferenceBundles
 MCPJailbreakPrefs_FILES = MCPScriptsRootListController.m

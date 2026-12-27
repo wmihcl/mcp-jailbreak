@@ -1,3 +1,5 @@
+include $(THEOS)/makefiles/common.mk
+
 TOOL_NAME = mcpjailbreakd
 mcpjailbreakd_FILES = main.m
 mcpjailbreakd_FRAMEWORKS = Foundation UIKit CoreGraphics IOKit
