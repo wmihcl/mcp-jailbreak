@@ -31,7 +31,7 @@
 #include <mach/mach_time.h>
 #include "iohid_private.h"
 
-static const char *kMJVersion = "0.3.0";
+static const char *kMJVersion = "0.3.1";
 static const char *kMJPlist   = "/var/mobile/Library/Preferences/com.mcpjailbreak.plist";
 static int         gPort      = 8090;
 #ifndef MJ_DEFAULT_BIND
@@ -286,15 +286,19 @@ static NSData *mj_take_screenshot(int *outW, int *outH) {
 }
 
 
+#define MSSLog(fmt, ...) fprintf(stderr, fmt "\n", ##__VA_ARGS__)
+
 #pragma mark - accessibility: screen as text
 
 typedef const void *MJAxRef;
 typedef int32_t MJAxError;
 typedef MJAxRef (*MJCreateSystemWideFn)(void);
 typedef MJAxError (*MJCopyAttrFn)(MJAxRef, CFStringRef, CFTypeRef *);
+typedef MJAxError (*MJCopyNamesFn)(MJAxRef, CFArrayRef *);
 
 static MJCreateSystemWideFn g_axSystemWide = NULL;
 static MJCopyAttrFn g_axCopyAttr = NULL;
+static MJCopyNamesFn g_axCopyNames = NULL;
 static BOOL g_axTried = NO;
 
 static void mj_ax_init(void) {
@@ -311,6 +315,7 @@ static void mj_ax_init(void) {
         if (!h) continue;
         if (!g_axSystemWide) g_axSystemWide = (MJCreateSystemWideFn)dlsym(h, "AXUIElementCreateSystemWide");
         if (!g_axCopyAttr) g_axCopyAttr = (MJCopyAttrFn)dlsym(h, "AXUIElementCopyAttributeValue");
+        if (!g_axCopyNames) g_axCopyNames = (MJCopyNamesFn)dlsym(h, "AXUIElementCopyAttributeNames");
     }
     if (!g_axSystemWide) g_axSystemWide = (MJCreateSystemWideFn)dlsym(RTLD_DEFAULT, "AXUIElementCreateSystemWide");
     if (!g_axCopyAttr) g_axCopyAttr = (MJCopyAttrFn)dlsym(RTLD_DEFAULT, "AXUIElementCopyAttributeValue");
@@ -360,10 +365,24 @@ static NSString *mj_screen_text(void) {
     if (!g_axSystemWide) return @"accessibility API unavailable (AXUIElementCreateSystemWide not found)";
     MJAxRef sw = g_axSystemWide();
     if (!sw) return @"AXUIElementCreateSystemWide returned NULL";
-    MJAxRef app = (MJAxRef)mj_ax_attr(sw, CFSTR("AXFocusedApplication"));
+    CFTypeRef appv = NULL;
+    MJAxError err = g_axCopyAttr ? g_axCopyAttr(sw, CFSTR("AXFocusedApplication"), &appv) : -1;
+    MSSLog(@"ax: focusedApplication err=%d value=%p", (int)err, appv);
+    MJAxRef app = (MJAxRef)appv;
     if (!app) {
+        NSMutableString *diag = [NSMutableString stringWithFormat:@"AXFocusedApplication=NULL (err=%d)", (int)err];
+        if (g_axCopyNames) {
+            CFArrayRef names = NULL;
+            MJAxError e2 = g_axCopyNames(sw, &names);
+            if (names) {
+                [diag appendFormat:@" attrs(err=%d)=%@", (int)e2, names];
+                CFRelease(names);
+            } else {
+                [diag appendFormat:@" attrNames err=%d", (int)e2];
+            }
+        }
         CFRelease(sw);
-        return @"AXFocusedApplication = NULL (locked screen or no accessibility access)";
+        return diag;
     }
     NSMutableString *out = [NSMutableString string];
     int count = 0;
