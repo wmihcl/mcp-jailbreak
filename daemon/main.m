@@ -31,7 +31,7 @@
 #include <mach/mach_time.h>
 #include "iohid_private.h"
 
-static const char *kMJVersion = "0.5.5";
+static const char *kMJVersion = "0.5.6";
 static const char *kMJPlist   = "/var/mobile/Library/Preferences/com.mcpjailbreak.plist";
 static int         gPort      = 8090;
 #ifndef MJ_DEFAULT_BIND
@@ -660,7 +660,6 @@ static NSArray *mj_tools(void) {
       @{ @"name": @"type_text",
          @"description": @"Type ASCII text via HID keyboard events into the focused field.",
          @"inputSchema": @{ @"type": @"object", @"properties": @{ @"text": @{@"type": @"string"} }, @"required": @[@"text"] } },
-      @{ @"name": @{@"type": @"string"} }, @"required": @[@"name"] } },
       @{ @"name": @"script_list",
          @"description": @"List saved MCP scripts.",
          @"inputSchema": @{ @"type": @"object", @"properties": @{} } },
