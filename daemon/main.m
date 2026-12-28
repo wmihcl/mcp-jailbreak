@@ -31,7 +31,7 @@
 #include <mach/mach_time.h>
 #include "iohid_private.h"
 
-static const char *kMJVersion = "0.5.6";
+static const char *kMJVersion = "0.5.7";
 static const char *kMJPlist   = "/var/mobile/Library/Preferences/com.mcpjailbreak.plist";
 static int         gPort      = 8090;
 #ifndef MJ_DEFAULT_BIND
@@ -396,7 +396,7 @@ static int mj_type_text(NSString *text) {
 static NSString *mj_scripts_dir(void) {
     return @"/var/mobile/Library/MCPJailbreak/scripts";
 }
-static NSString *mj_recording_path(void) { return @"/var/mobile/Library/MCPJailbreak/recording.json"; }
+
 
 
 
